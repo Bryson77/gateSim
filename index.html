@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Gate Simulation — Live</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 28px;
+    background: #f5f5f7;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+    transition: background 0.4s ease;
+  }
+  body.gate-open { background: #eafff0; }
+
+  .scene {
+    width: 280px;
+    height: 160px;
+    position: relative;
+    background: #1d1d1f;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid #d2d2d7;
+  }
+  .post {
+    position: absolute;
+    top: 0; bottom: 0;
+    width: 14px;
+    background: #000;
+    z-index: 3;
+  }
+  .post.left { left: 0; }
+  .post.right { right: 0; }
+
+  .door {
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    width: 50%;
+    background: repeating-linear-gradient(
+      90deg, #4a4a4d 0 4px, #3a3a3d 4px 8px
+    );
+    border: 2px solid #5a5a5d;
+    transition: transform 0.9s cubic-bezier(.4,0,.2,1);
+    z-index: 2;
+  }
+  .door.left  { left: 14px;  transform: translateX(0); }
+  .door.right { right: 14px; transform: translateX(0); }
+  .door.left.open  { transform: translateX(-100%); }
+  .door.right.open { transform: translateX(100%); }
+
+  .bulb {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    background: #d2d2d7;
+    z-index: 1;
+    transition: background 0.2s ease, box-shadow 0.2s ease;
+  }
+  .bulb.on {
+    background: #34c759;
+    box-shadow: 0 0 30px 12px rgba(52, 199, 89, 0.55);
+  }
+
+  .status { font-size: 20px; font-weight: 700; color: #6e6e73; }
+  .status.on { color: #1d1d1f; }
+
+  button {
+    padding: 14px 32px;
+    border: none;
+    border-radius: 8px;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    background: #000;
+    color: #fff;
+  }
+  button:active { background: #333; }
+  button:disabled { background: #a1a1a6; cursor: not-allowed; }
+
+  .conn { font-size: 12px; color: #a1a1a6; }
+</style>
+</head>
+<body>
+
+<div class="scene">
+  <div class="post left"></div>
+  <div class="post right"></div>
+  <div class="door left" id="doorLeft"></div>
+  <div class="door right" id="doorRight"></div>
+  <div class="bulb" id="bulb"></div>
+</div>
+
+<div class="status" id="status">Gate Closed</div>
+<button id="triggerBtn">Open Gate</button>
+<div class="conn" id="conn">Connecting to device…</div>
+
+<script>
+  // ---- CONFIG — same project the ESP32 talks to ----
+  const SUPABASE_URL = "https://kgknnjxzkqvhgbzwjznq.supabase.co";
+  const ANON_KEY = "sb_publishable_KXEzAEu0CEdCrEfh0_5onw_H-j_yE65";
+  const POLL_MS = 2000;
+
+  const bulb = document.getElementById('bulb');
+  const doorLeft = document.getElementById('doorLeft');
+  const doorRight = document.getElementById('doorRight');
+  const status = document.getElementById('status');
+  const btn = document.getElementById('triggerBtn');
+  const conn = document.getElementById('conn');
+
+  let isOpen = false;
+
+  function renderOpen() {
+    bulb.classList.add('on');
+    doorLeft.classList.add('open');
+    doorRight.classList.add('open');
+    status.classList.add('on');
+    status.textContent = 'Gate Open';
+    document.body.classList.add('gate-open');
+    btn.disabled = true;
+  }
+
+  function renderClosed() {
+    bulb.classList.remove('on');
+    doorLeft.classList.remove('open');
+    doorRight.classList.remove('open');
+    status.classList.remove('on');
+    status.textContent = 'Gate Closed';
+    document.body.classList.remove('gate-open');
+    btn.disabled = false;
+  }
+
+  function applyState(open) {
+    if (open === isOpen) return; // no change, don't re-trigger animation
+    isOpen = open;
+    open ? renderOpen() : renderClosed();
+  }
+
+  // Button on the site writes straight to the same table the board reads/writes.
+  // The ESP32 owns the 5s auto-close — this button just requests "on";
+  // the next poll (or the board's own poll) settles everything back to "off".
+  btn.addEventListener('click', async () => {
+    if (isOpen) return; // ignore presses mid-cycle, same as the board
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/esp32_demo_status?id=eq.1`, {
+        method: 'PATCH',
+        headers: {
+          apikey: ANON_KEY,
+          Authorization: `Bearer ${ANON_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal'
+        },
+        body: JSON.stringify({ status: 'on' })
+      });
+      await fetch(`${SUPABASE_URL}/rest/v1/esp32_demo_log`, {
+        method: 'POST',
+        headers: {
+          apikey: ANON_KEY,
+          Authorization: `Bearer ${ANON_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal'
+        },
+        body: JSON.stringify({ status: 'on', source: 'app' })
+      });
+      applyState(true); // reflect immediately, don't wait for next poll
+    } catch (e) {
+      conn.textContent = 'Could not reach device — check connection';
+    }
+  });
+
+  async function poll() {
+    try {
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/esp32_demo_status?select=status&id=eq.1`,
+        { headers: { apikey: ANON_KEY, Authorization: `Bearer ${ANON_KEY}` } }
+      );
+      const data = await res.json();
+      if (data && data[0]) {
+        applyState(data[0].status === 'on');
+        conn.textContent = 'Live';
+      }
+    } catch (e) {
+      conn.textContent = 'Could not reach device — check connection';
+    }
+  }
+
+  poll();
+  setInterval(poll, POLL_MS);
+</script>
+
+</body>
+</html>
